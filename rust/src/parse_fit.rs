@@ -224,6 +224,117 @@ pub fn parse_fit_coords_from_path(path: impl AsRef<Path>) -> std::io::Result<Vec
     Ok(parse_fit_coords(&buf))
 }
 
+/// FIT sport enum from a session (global 18, field 5) or sport (global 12, field 0) message.
+pub fn parse_fit_sport(buf: &[u8]) -> Option<u8> {
+    if buf.len() < 12 { return None; }
+    let hdr_sz = buf[0] as usize;
+    if !(hdr_sz == 12 || hdr_sz == 14) || buf.len() < hdr_sz { return None; }
+    if &buf[8..12] != b".FIT" { return None; }
+    let data_size = u32::from_le_bytes([buf[4], buf[5], buf[6], buf[7]]) as usize;
+    let mut p = hdr_sz;
+    let end_of_data = hdr_sz.saturating_add(data_size).min(buf.len());
+    let mut defs: [MsgDef; 16] = [MsgDef::empty(); 16];
+    let mut sport: Option<u8> = None;
+
+    while p < end_of_data {
+        let header = buf[p];
+        p += 1;
+        if (header & 0x80) != 0 {
+            let local_id = ((header >> 5) & 0x03) as usize;
+            let d = defs[local_id];
+            let dl = d.data_len as usize;
+            if dl == 0 || p.checked_add(dl).map(|q| q <= end_of_data).unwrap_or(false) == false {
+                break;
+            }
+            p += dl;
+            continue;
+        }
+        let local_id = (header & 0x0F) as usize;
+        let is_definition = (header & 0x40) != 0;
+        let has_dev_fields = (header & 0x20) != 0;
+        if is_definition {
+            if p + 5 > end_of_data { break; }
+            let endian_big = buf[p + 1] == 1;
+            let global_num = if endian_big {
+                u16::from_be_bytes([buf[p + 2], buf[p + 3]])
+            } else {
+                u16::from_le_bytes([buf[p + 2], buf[p + 3]])
+            };
+            let field_count = buf[p + 4] as usize;
+            p += 5;
+            let need = field_count.checked_mul(3).unwrap_or(usize::MAX);
+            if need == usize::MAX || p + need > end_of_data { break; }
+            let mut def = MsgDef::empty();
+            def.endian_big = endian_big;
+            def.global_num = global_num;
+            let mut total_len = 0usize;
+            let mut fc = 0usize;
+            for _ in 0..field_count {
+                let fnum = buf[p];
+                let fsize = buf[p + 1];
+                p += 3;
+                if fc < def.fields.len() {
+                    def.fields[fc] = (fnum, fsize);
+                    fc += 1;
+                }
+                total_len += fsize as usize;
+            }
+            if has_dev_fields {
+                if p >= end_of_data { break; }
+                let dev_cnt = buf[p] as usize;
+                p += 1;
+                let need_dev = dev_cnt.checked_mul(3).unwrap_or(usize::MAX);
+                if need_dev == usize::MAX || p + need_dev > end_of_data { break; }
+                for _ in 0..dev_cnt {
+                    let fnum = buf[p];
+                    let fsize = buf[p + 1];
+                    p += 3;
+                    if fc < def.fields.len() {
+                        def.fields[fc] = (fnum, fsize);
+                        fc += 1;
+                    }
+                    total_len += fsize as usize;
+                }
+            }
+            def.field_count = fc as u8;
+            def.data_len = (total_len as u16).min(u16::MAX);
+            defs[local_id] = def;
+        } else {
+            let d = defs[local_id];
+            let dl = d.data_len as usize;
+            if dl == 0 || p.checked_add(dl).map(|q| q <= end_of_data).unwrap_or(false) == false {
+                break;
+            }
+            let rec = &buf[p..p + dl];
+            let want_field = if d.global_num == 18 {
+                Some(5u8)
+            } else if d.global_num == 12 {
+                Some(0u8)
+            } else {
+                None
+            };
+            if let Some(field) = want_field {
+                let mut off = 0usize;
+                for i in 0..(d.field_count as usize) {
+                    let (fnum, sz) = (d.fields[i].0, d.fields[i].1);
+                    if fnum == field && sz >= 1 && off < rec.len() {
+                        let value = rec[off];
+                        if value != 0xFF {
+                            sport = Some(value);
+                            if d.global_num == 18 {
+                                return sport;
+                            }
+                        }
+                    }
+                    off += sz as usize;
+                }
+            }
+            p += dl;
+        }
+    }
+    sport
+}
+
 // ------------------------- Example (comment out in library) -------------------------
 #[cfg(test)]
 mod tests {
