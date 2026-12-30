@@ -5,6 +5,7 @@ pub mod gradient;
 pub mod heatmap;
 pub mod parse_fit;
 pub mod parse_gpx;
+pub mod parse_samsung;
 pub mod path_joining;
 pub mod pipeline;
 pub mod raster;
@@ -366,7 +367,7 @@ fn wasm_stats(stats: pipeline::LoadStats) -> LoadStats {
     }
 }
 
-/// Parse a Strava/Garmin export zip (or a zip of .fit/.gpx files) into memory.
+/// Parse a Strava/Garmin/Samsung Health export zip into memory.
 #[cfg(feature = "wasm")]
 #[wasm_bindgen]
 pub fn load_export(zip_bytes: &[u8], progress: Option<js_sys::Function>) -> Result<LoadStats, JsValue> {

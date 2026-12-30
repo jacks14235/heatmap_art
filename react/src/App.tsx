@@ -79,7 +79,7 @@ export default function App() {
   const [loadGeneration, setLoadGeneration] = useState(0)
   const loadedFilesRef = useRef<File[]>([])
   const [busy, setBusy] = useState(false)
-  const [status, setStatus] = useState('Drop one or more Strava or Garmin export zips to begin.')
+  const [status, setStatus] = useState('Drop one or more Strava, Garmin, or Samsung Health export zips to begin.')
   const [error, setError] = useState<string | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [renderNote, setRenderNote] = useState<string | null>(null)
@@ -685,7 +685,7 @@ export default function App() {
                 checked={options.includeGpx}
                 onChange={(e) => patch({ includeGpx: e.target.checked })}
               />
-              Include GPX
+              Include GPX / Samsung
             </label>
           </div>
         </fieldset>

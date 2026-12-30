@@ -163,7 +163,7 @@ export default function ZipPicker({ busy, loaded, names, onLoad }: Props) {
         onDrop={drop}
       >
         <strong>{label}</strong>
-        <span>Strava or Garmin ZIP with FIT, FIT.GZ or GPX files</span>
+        <span>Strava, Garmin, or Samsung Health ZIP with FIT, GPX, or exercise JSON</span>
       </button>
       {fileNames.length > 1 && (
         <ul className="zip-names">

@@ -16,6 +16,7 @@ use crate::geo::{
 use crate::heatmap::render_density;
 use crate::parse_fit;
 use crate::parse_gpx;
+use crate::parse_samsung;
 use crate::path_joining;
 use crate::raster::rasterize_paths;
 use crate::tiff::encode_tiff_raw;
@@ -282,7 +283,10 @@ fn is_activity_name(name: &str) -> bool {
     if lower.contains("__macosx") || lower.ends_with(".ds_store") {
         return false;
     }
-    lower.ends_with(".fit") || lower.ends_with(".fit.gz") || lower.ends_with(".gpx")
+    lower.ends_with(".fit")
+        || lower.ends_with(".fit.gz")
+        || lower.ends_with(".gpx")
+        || parse_samsung::is_location_json_name(name)
 }
 
 fn unzipped_fit_name(gz_name: &str) -> String {
@@ -427,6 +431,25 @@ fn ingest_activity_file(
                 }
             }));
         }
+    } else if parse_samsung::is_location_json_name(name) {
+        let points = parse_samsung::parse_location_json(&data);
+        if points.len() >= 2 {
+            let activity = parse_samsung::exercise_uuid_from_name(name)
+                .and_then(|uuid| activities.get(uuid).cloned())
+                .or_else(|| {
+                    name.rsplit('/')
+                        .next()
+                        .and_then(|base| activities.get(base).cloned())
+                })
+                .unwrap_or_else(|| "Unknown".into());
+            tracks.push(Track {
+                points,
+                activity,
+                from_fit: false,
+                source: source.to_string(),
+            });
+            *file_count += 1;
+        }
     }
     Ok(())
 }
@@ -456,6 +479,8 @@ fn load_tracks_from_zip_inner(
                 name.strip_suffix("activities.csv").unwrap(),
                 &mut activities,
             );
+        } else if parse_samsung::is_exercise_csv_name(&name) {
+            parse_samsung::read_exercise_csv(file, &mut activities);
         }
         names.push(name);
     }
@@ -500,7 +525,7 @@ fn load_tracks_from_zip_inner(
     Ok(())
 }
 
-/// Pull ordered GPS tracks out of a Strava/Garmin zip (or a flat zip of .fit/.gpx).
+/// Pull ordered GPS tracks out of a Strava/Garmin/Samsung Health zip.
 pub fn load_tracks_from_zip(
     zip_bytes: &[u8],
     progress: impl FnMut(&str),
@@ -518,7 +543,7 @@ pub fn load_tracks_from_named_zip(
     let mut file_count = 0u32;
     load_tracks_from_zip_inner(zip_bytes, source, 0, &mut progress, &mut tracks, &mut file_count)?;
     if tracks.is_empty() {
-        return Err("No GPS tracks found. Upload a Strava/Garmin export zip with .fit, .fit.gz, or .gpx files.".into());
+        return Err("No GPS tracks found. Upload a Strava, Garmin, or Samsung Health export zip.".into());
     }
     progress(&format!(
         "Loaded {file_count} files · {} tracks",
@@ -556,7 +581,7 @@ pub fn load_tracks_from_zips(
     }
     if tracks.is_empty() {
         return Err(if errors.is_empty() {
-            "No GPS tracks found. Upload a Strava/Garmin export zip with .fit, .fit.gz, or .gpx files.".into()
+            "No GPS tracks found. Upload a Strava, Garmin, or Samsung Health export zip.".into()
         } else {
             errors.join(" ")
         });
@@ -1107,6 +1132,92 @@ mod tests {
         assert!(result.png.starts_with(&[137, 80, 78, 71]));
         // Both legs fused, so the busiest node saw two passes.
         assert_eq!(result.max_visits, 2.0);
+    }
+
+    fn samsung_zip() -> Vec<u8> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file(
+            "samsunghealth_demo/com.samsung.shealth.exercise.20261230131852.csv",
+            options,
+        )
+        .unwrap();
+        writeln!(
+            zip,
+            "com.samsung.shealth.exercise,7014003,17\n\
+             com.samsung.health.exercise.datauuid,com.samsung.health.exercise.exercise_type,com.samsung.health.exercise.location_data\n\
+             run-1,1002,run-1.com.samsung.health.exercise.location_data.json\n\
+             hike-1,13001,hike-1.com.samsung.health.exercise.location_data.json\n\
+             empty-1,1001,empty-1.com.samsung.health.exercise.location_data.json"
+        )
+        .unwrap();
+        zip.start_file(
+            "samsunghealth_demo/jsons/com.samsung.shealth.exercise/r/run-1.com.samsung.health.exercise.location_data.json",
+            options,
+        )
+        .unwrap();
+        write!(
+            zip,
+            r#"[{{"start_time":1,"latitude":40.0,"longitude":-74.0}},{{"start_time":2,"latitude":40.1,"longitude":-74.1}}]"#
+        )
+        .unwrap();
+        zip.start_file(
+            "samsunghealth_demo/jsons/com.samsung.shealth.exercise/h/hike-1.com.samsung.health.exercise.location_data.json",
+            options,
+        )
+        .unwrap();
+        write!(
+            zip,
+            r#"[{{"start_time":1,"latitude":41.0,"longitude":-75.0}},{{"start_time":2,"latitude":41.1,"longitude":-75.1}}]"#
+        )
+        .unwrap();
+        zip.start_file(
+            "samsunghealth_demo/jsons/com.samsung.shealth.exercise/e/empty-1.com.samsung.health.exercise.location_data.json",
+            options,
+        )
+        .unwrap();
+        write!(zip, "[]").unwrap();
+        zip.start_file(
+            "samsunghealth_demo/jsons/com.samsung.shealth.exercise/r/run-1.location_data_internal.json",
+            options,
+        )
+        .unwrap();
+        write!(zip, r#"[{{"elapsed_time":1,"segment":0,"start_time":1}}]"#).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn loads_samsung_health_json_tracks() {
+        let ds = load_tracks_from_named_zip(&samsung_zip(), "SamsungHealth.zip", |_| {}).unwrap();
+        assert_eq!(ds.tracks.len(), 2);
+        assert_eq!(ds.file_count, 2);
+        let counts = dataset_stats(&ds).activity_counts;
+        assert_eq!(counts["Run"], 1);
+        assert_eq!(counts["Hike"], 1);
+        assert!(ds.tracks.iter().all(|t| !t.from_fit && t.source == "SamsungHealth.zip"));
+        assert_eq!(ds.tracks[0].points.len(), 2);
+    }
+
+    #[test]
+    fn loads_real_samsung_health_zip_if_present() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../SamsungHealth.zip");
+        if !path.exists() {
+            return;
+        }
+        let bytes = std::fs::read(&path).expect("read SamsungHealth.zip");
+        let ds = load_tracks_from_named_zip(&bytes, "SamsungHealth.zip", |_| {}).unwrap();
+        let stats = dataset_stats(&ds);
+        eprintln!(
+            "SamsungHealth.zip: {} files, {} GPS tracks, activities {:?}",
+            stats.file_count, stats.track_count, stats.activity_counts
+        );
+        assert!(
+            stats.track_count >= 2,
+            "expected GPS tracks in SamsungHealth.zip, got {}",
+            stats.track_count
+        );
+        assert!(stats.point_count > stats.track_count);
     }
 
     #[test]
